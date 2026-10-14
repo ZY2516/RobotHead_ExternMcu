@@ -1,0 +1,15 @@
+{
+    "files.exclude": {
+        "**/.git": true,
+        "**/.svn": true,
+        "**/.hg": true,
+        "**/.DS_Store": true,
+        "**/Thumbs.db": true,
+        ".eide": true,
+        ".pack": true,
+        ".eide.usr.ctx.json": true,
+        "build": true,
+        ".clang-format": true
+    },
+    "hide-files.files": []
+}

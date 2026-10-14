@@ -1,0 +1,90 @@
+version: "4.1"
+name: RobotHead_ExternMcu
+type: ARM
+deviceName: PY32F002Bx5
+packDir: .pack/Puya/PY32F0xx_DFP.1.2.6
+srcDirs:
+  - src
+  - driver
+  - py32f002b
+  - utils
+virtualFolder:
+  name: <virtual_root>
+  files: []
+  folders: []
+dependenceList: []
+outDir: build
+miscInfo:
+  uid: 5fb5bb1b2419925004875a0a192b5f4c
+targets:
+  Debug:
+    cppPreprocessAttrs:
+      defineList:
+        - PY32F002Bx5
+        - SWD_DELAY
+      incList:
+        - .
+        - py32f002b/cmsis
+        - py32f002b/device
+        - src
+        - py32f002b/driver/Inc
+        - driver
+        - utils
+      libList: []
+    excludeList: []
+    settings:
+      debugger: cortex-debug
+    toolchain: AC5
+    toolchainConfigMap:
+      AC5:
+        archExtensions: ""
+        cpuType: Cortex-M0+
+        floatingPointHardware: none
+        options:
+          version: 4
+          afterBuildTasks: []
+          asm-compiler: {}
+          beforeBuildTasks: []
+          c/cpp-compiler:
+            CXX_FLAGS: --diag_suppress=1 --diag_suppress=1295
+            C_FLAGS: --diag_suppress=1 --diag_suppress=1295
+            c99-mode: true
+            one-elf-section-per-function: true
+            optimization: level-0
+            warnings: unspecified
+          global:
+            big-endian: true
+            output-debug-info: enable
+            use-microLIB: true
+          linker:
+            output-format: elf
+        scatterFilePath: ESP32_ExternMcu.sct
+        storageLayout:
+          RAM:
+            - id: 1
+              isChecked: true
+              mem:
+                size: "0xC00"
+                startAddr: "0x20000000"
+              noInit: false
+              tag: IRAM
+          ROM:
+            - id: 1
+              isChecked: true
+              isStartup: true
+              mem:
+                size: "0x3F80"
+                startAddr: "0x08002000"
+              tag: IROM
+        useCustomScatterFile: true
+    uploadConfigMap:
+      JLink:
+        baseAddr: ""
+        bin: ""
+        cpuInfo:
+          cpuName: "null"
+          vendor: "null"
+        otherCmds: ""
+        proType: 1
+        speed: 8000
+    uploader: JLink
