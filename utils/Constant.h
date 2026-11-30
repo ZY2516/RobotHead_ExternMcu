@@ -8,16 +8,23 @@
 #define FRAME_HEAD_SECOND 0xF9
 
 /**
- * 调试阶段开关
- * 1: 调试阶段，PA2 不处理，改由 PA4 输出高电平给 ESP32 主控使能
- * 0: 正式阶段，PA2 由 KEY_SW 稳定状态驱动供电使能，PA4 恢复为 KEY_SW 输入
+ * Boot 功能开关
+ * 当前硬件功能调试阶段置 0，程序从 0x08000000 正常启动。
+ * 后续恢复 Boot 时，还需要同步恢复 App 链接地址和烧录布局。
  */
-#define EXTERN_MCU_DEBUG_STAGE 0
+#define EXTERN_MCU_BOOT_ENABLED 0
 
-/* 电池 ADC 原始值低电阈值，低于或等于该值按 0% 处理。 */
-#define EXTERN_MCU_BATTERY_RAW_EMPTY       3486U
-/* 电池 ADC 原始值满电阈值，高于或等于该值按 100% 处理。 */
-#define EXTERN_MCU_BATTERY_RAW_FULL        3900U
+/**
+ * 单节锂电池电量估算参数
+ * 满充电压 4.2V，空电端暂按 3.0V；区间内沿用线性百分比估算。
+ * R45/R58 均为 10kΩ，ADC_BAT 为电池电压的 1/2，12 位 ADC 参考电压按 VCCA 3.3V 计算。
+ * ADC 原始值 = 电池电压 / 2 / 3.3V * 4095，阈值取四舍五入后的整数。
+ * 实板参考电压或分压电阻有偏差时，需要按实测 ADC 值校准阈值。
+ */
+/* 电池约 3.0V 对应的 ADC 低电阈值，低于或等于该值按 0% 处理。 */
+#define EXTERN_MCU_BATTERY_RAW_EMPTY       1861U
+/* 电池约 4.2V 对应的 ADC 满电阈值，高于或等于该值按 100% 处理。 */
+#define EXTERN_MCU_BATTERY_RAW_FULL        2606U
 /* 电量百分比上升最小变化间隔，充电中每次最多上升 1%。 */
 #define EXTERN_MCU_BATTERY_PERCENT_RISE_HOLD_MS 3000U
 /* 电量百分比下降最小变化间隔，每次最多下降 1%。 */
@@ -41,7 +48,7 @@
 #define EXTERN_MCU_LED_CHARGE_BREATH_CYCLE_MS 2000U
 /* 呼吸波形两端死区，避免极低占空比产生肉眼可见的零星闪点。 */
 #define EXTERN_MCU_LED_CHARGE_BREATH_EDGE_DEADBAND 20U
-/* 工厂 LED 测试保持时间，写 0x06 bit7=1 后红绿灯同时亮 5 秒。 */
+/* 工厂 RGB 测试保持时间，写测试命令 1 后两颗 RGB 灯显示黄色 5 秒。 */
 #define EXTERN_MCU_LED_FACTORY_TEST_HOLD_MS 5000U
 /* 开机充电时正常显示持续时间。 */
 #define EXTERN_MCU_LED_ON_CHARGE_SHOW_MS    5000U
@@ -50,6 +57,6 @@
 /* 非充电开关机确认提示灯持续时间。 */
 #define EXTERN_MCU_LED_POWER_NOTICE_MS      500U
 
-static const uint8_t version[3] = {1, 1, 5};
+static const uint8_t version[3] = {1, 2, 0};
 
 #endif

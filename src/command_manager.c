@@ -1,19 +1,22 @@
 #include "command_manager.h"
 #include "i2c_driver.h"
 #include "register_table.h"
-#include "rg_led_driver.h"
+#include "rgb_led_driver.h"
 #include "Constant.h"
 #include <string.h>
 
 #define i2c_handler_register(cmd) register_i2c_data_handler(cmd, _##cmd##_handler)
+#if EXTERN_MCU_BOOT_ENABLED
 #define BOOT_START_ADDRESS FLASH_BASE
 #define BOOT_FLAG_PAGE_ADDRESS (FLASH_END + 1UL - FLASH_PAGE_SIZE)
 #define BOOT_ENTER_FLAG_MAGIC 0x99999999UL
+#endif
 #define COMMAND_REPLY_BUF_SIZE I2C_DRIVER_TX_BUF_SIZE
 #define COMMAND_REPLY_STATUS_OK 0x00
 #define COMMAND_REPLY_STATUS_PARTIAL 0x01
 #define COMMAND_REPLY_STATUS_ERR 0xFF
 
+#if EXTERN_MCU_BOOT_ENABLED
 typedef union
 {
     uint32_t words[FLASH_PAGE_SIZE / sizeof(uint32_t)];
@@ -27,6 +30,7 @@ static uint8_t boot_request_pending = 0;
 
 static uint8_t command_manager_set_boot_flag(void);
 static void command_manager_jump_to_boot(void);
+#endif
 
 /**
  * 按统一帧格式封装并写入 I2C 返回缓存
@@ -59,7 +63,7 @@ static void command_manager_set_reply_data(uint8_t command, const uint8_t *reply
 
 /**
  * 注册命令处理器
- * 当前保留寄存器读写、旧版版本兼容和进入 Boot 指令
+ * 当前注册寄存器读写和旧版版本兼容指令；Boot 功能开启后再注册 0x99。
  */
 void command_manager_init(void)
 {
@@ -67,16 +71,20 @@ void command_manager_init(void)
     i2c_handler_register(0x01);
     i2c_handler_register(0x02);
     i2c_handler_register(0x10);
+#if EXTERN_MCU_BOOT_ENABLED
     i2c_handler_register(0x99);
+#endif
 }
 
 void command_manager_boot_task(void)
 {
+#if EXTERN_MCU_BOOT_ENABLED
     if (!boot_request_pending) {
         return;
     }
 
     command_manager_jump_to_boot();
+#endif
 }
 
 /**
@@ -171,6 +179,7 @@ void _0x10_handler(uint8_t *param, uint8_t param_len)
     command_manager_set_reply_data(0x10, reply_data, sizeof(reply_data));
 }
 
+#if EXTERN_MCU_BOOT_ENABLED
 void _0x99_handler(uint8_t *param, uint8_t param_len)
 {
     (void)param;
@@ -211,7 +220,7 @@ static uint8_t command_manager_set_boot_flag(void)
 
 /**
  * 延时应答完成后直接跳转到 Boot
- * 采用向量表跳转方式，避免系统复位导致正式阶段 PA2 自锁掉电
+ * 采用向量表跳转方式，避免系统复位导致 SW_IO 自锁掉电
  */
 static void command_manager_jump_to_boot(void)
 {
@@ -225,9 +234,10 @@ static void command_manager_jump_to_boot(void)
 
     boot_entry = (boot_entry_t)(uintptr_t)reset_handler;
     i2c_driver_deinit();
-    rg_led_driver_deinit();
+    rgb_led_driver_deinit();
     __disable_irq();
     SCB->VTOR = BOOT_START_ADDRESS;
     __set_MSP(stack_top);
     boot_entry();
 }
+#endif

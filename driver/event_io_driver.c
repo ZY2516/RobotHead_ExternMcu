@@ -1,0 +1,159 @@
+#include "event_io_driver.h"
+
+static volatile uint8_t event_io_pending_flags = 0;
+
+static void event_io_driver_update_notify_output(void);
+
+/**
+ * 根据待处理事件更新 EXT_I2C_INT 输出
+ * 有任意事件时输出高电平，无事件时输出低电平。
+ */
+static void event_io_driver_update_notify_output(void)
+{
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, event_io_pending_flags ? EVENT_IO_NOTIFY_ACTIVE_LEVEL : EVENT_IO_NOTIFY_IDLE_LEVEL);
+}
+
+/**
+ * 事件输入和主控通知引脚初始化
+ */
+void event_io_driver_init(void)
+{
+    GPIO_InitTypeDef GPIO_InitStruct;
+
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+
+    // PB7 先写空闲电平再切换为输出，避免初始化时误通知主控。
+    event_io_pending_flags = 0;
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, EVENT_IO_NOTIFY_IDLE_LEVEL);
+    GPIO_InitStruct.Pin = GPIO_PIN_7;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+    // 三路事件信号都需要监测电平变化，因此统一使用双边沿 EXTI。
+    GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+
+    GPIO_InitStruct.Pin = GPIO_PIN_2;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+    GPIO_InitStruct.Pin = GPIO_PIN_5;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+    GPIO_InitStruct.Pin = GPIO_PIN_7;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+    // 清除初始化 GPIO 时可能产生的挂起标志，再开启对应中断。
+    __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_2 | GPIO_PIN_5 | GPIO_PIN_7);
+    HAL_NVIC_SetPriority(EXTI2_3_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(EXTI2_3_IRQn);
+    HAL_NVIC_SetPriority(EXTI4_15_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(EXTI4_15_IRQn);
+}
+
+/**
+ * 获取 RFID_INT 当前电平
+ */
+uint8_t event_io_driver_get_rfid_level(void)
+{
+    return HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_5) == GPIO_PIN_SET;
+}
+
+/**
+ * 获取 TOUCH_INT 当前电平
+ */
+uint8_t event_io_driver_get_touch_level(void)
+{
+    return HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_2) == GPIO_PIN_SET;
+}
+
+/**
+ * 获取 SD_CD 当前电平
+ */
+uint8_t event_io_driver_get_sd_cd_level(void)
+{
+    return HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_7) == GPIO_PIN_SET;
+}
+
+/**
+ * 锁存待处理事件并拉高 EXT_I2C_INT
+ */
+void event_io_driver_latch(uint8_t event_flags)
+{
+    uint32_t primask;
+
+    if (event_flags == 0U) {
+        return;
+    }
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    event_io_pending_flags |= event_flags;
+    event_io_driver_update_notify_output();
+    if (primask == 0U) {
+        __enable_irq();
+    }
+}
+
+/**
+ * 获取当前待处理事件
+ */
+uint8_t event_io_driver_get_flags(void)
+{
+    return event_io_pending_flags;
+}
+
+/**
+ * 取出并清除全部待处理事件
+ */
+uint8_t event_io_driver_take_flags(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    uint8_t flags;
+
+    __disable_irq();
+    flags = event_io_pending_flags;
+    event_io_pending_flags = 0;
+    event_io_driver_update_notify_output();
+    if (primask == 0U) {
+        __enable_irq();
+    }
+
+    return flags;
+}
+
+/**
+ * EXTI2_3 中断入口
+ * PB2 对应 TOUCH_INT，任一边沿都锁存触摸事件。
+ */
+void EXTI2_3_IRQHandler(void)
+{
+    if (__HAL_GPIO_EXTI_GET_IT(GPIO_PIN_2) != RESET) {
+        __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_2);
+        event_io_driver_latch(EVENT_IO_TOUCH_FLAG);
+    }
+}
+
+/**
+ * EXTI4_15 中断入口
+ * PB5 和 PA7 分别对应 RFID_INT、SD_CD，同一次中断可以同时锁存两类事件。
+ */
+void EXTI4_15_IRQHandler(void)
+{
+    uint8_t event_flags = 0;
+
+    if (__HAL_GPIO_EXTI_GET_IT(GPIO_PIN_5) != RESET) {
+        __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_5);
+        event_flags |= EVENT_IO_RFID_FLAG;
+    }
+
+    if (__HAL_GPIO_EXTI_GET_IT(GPIO_PIN_7) != RESET) {
+        __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_7);
+        event_flags |= EVENT_IO_SD_CARD_FLAG;
+    }
+
+    event_io_driver_latch(event_flags);
+}

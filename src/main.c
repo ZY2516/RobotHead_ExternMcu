@@ -1,36 +1,34 @@
 #include "py32_driver.h"
-#include "i2c_driver.h"
+#include "battery_driver.h"
 #include "command_manager.h"
 #include "Constant.h"
-#include "key_driver.h"
+#include "event_io_driver.h"
+#include "i2c_driver.h"
 #include "key_sw_driver.h"
-#include "power_driver.h"
-#include "rg_led_driver.h"
 #include "register_table.h"
-#include "status_detect_driver.h"
+#include "rgb_led_driver.h"
 #include "status_io_driver.h"
 #include "task_manager.h"
+#include "vibration_driver.h"
 #include "watchdog_driver.h"
 
+#if EXTERN_MCU_BOOT_ENABLED
 #define APP_START_ADDRESS 0x08002000UL
+#else
+#define APP_START_ADDRESS FLASH_BASE
+#endif
 
-/**
- * 获取当前系统毫秒时间戳
- */
-static uint64_t app_timestamp_ms_getter(void);
-/**
- * 扫描按键并刷新按下状态与 KEY_SW 事件状态
- */
-static void app_key_register_update_task(void);
-/**
- * 采集非按键输入信号并刷新寄存器状态位
- */
-static void app_input_register_update_task(void);
-/**
- * 应用输出任务：
- * 电机仍按寄存器控制，LED 按电量/充电状态机自动控制。
- */
-static void app_output_register_apply_task(void);
+#define APP_RGB_LED_NORMAL_BRIGHTNESS 64U
+#define APP_LED_BREATH_DUTY_MAX       1000U
+
+typedef enum {
+    APP_LED_MODE_OFF = 0,
+    APP_LED_MODE_RED,
+    APP_LED_MODE_GREEN,
+    APP_LED_MODE_YELLOW,
+    APP_LED_MODE_RED_BREATH,
+} app_led_mode_t;
+
 typedef enum {
     APP_LED_STATE_NORMAL = 0,
     APP_LED_STATE_NORMAL_LOW,
@@ -40,68 +38,97 @@ typedef enum {
     APP_LED_STATE_OFF,
 } app_led_state_t;
 
+/**
+ * 获取当前系统毫秒时间戳
+ */
+static uint64_t app_timestamp_ms_getter(void);
+
+/**
+ * 扫描电源按键并处理需要快速响应的事件和供电保持输出
+ */
+static void app_fast_input_task(void);
+
+/**
+ * 采集状态输入、刷新寄存器并执行振动和 RGB 输出
+ */
+static void app_status_and_output_task(void);
+
+/**
+ * 根据当前硬件状态刷新实时输入寄存器
+ */
+static void app_update_input_register(uint8_t usb_in_status, uint8_t charging_status, uint16_t battery_raw, uint8_t battery_percent);
+
+/**
+ * 更新 RGB 状态灯输出
+ * @param now 当前系统 Tick
+ */
+static void app_update_led_output(uint32_t now);
+
 static app_led_state_t app_led_state_resolve(void);
-static uint8_t app_led_mode_get_from_state(app_led_state_t led_state, uint32_t now);
-static uint8_t app_led_mode_get_normal(uint8_t battery_percent);
-static uint8_t app_led_mode_get_on_charging(uint8_t battery_percent);
+static app_led_mode_t app_led_mode_get_from_state(app_led_state_t led_state, uint32_t now);
+static app_led_mode_t app_led_mode_get_normal(uint8_t battery_percent);
+static app_led_mode_t app_led_mode_get_on_charging(uint8_t battery_percent);
 static uint16_t app_led_breath_duty_get(uint32_t elapsed_ms);
+static void app_led_mode_apply(app_led_mode_t led_mode);
+static void app_led_red_breath_apply(uint16_t duty);
 
 static uint8_t app_latest_usb_in_status = 0;
 static uint8_t app_latest_charging_status = 0;
 static uint8_t app_latest_battery_percent = 0;
-static app_led_state_t app_current_led_state = APP_LED_STATE_NORMAL;
+static uint8_t app_status_initialized = 0;
+static app_led_state_t app_current_led_state = APP_LED_STATE_OFF;
 static uint32_t app_led_state_enter_tick = 0;
 static uint8_t app_led_factory_test_active = 0;
 static uint32_t app_led_factory_test_start_tick = 0;
-static uint8_t app_power_notice_led_mode = RG_LED_MODE_OFF;
+static app_led_mode_t app_power_notice_led_mode = APP_LED_MODE_OFF;
 static uint32_t app_power_notice_start_tick = 0;
+
 /**
  * 程序入口
- * 完成外设初始化、寄存器初始化和任务调度
+ * 完成外设初始化、寄存器初始化和任务调度。
  */
 int main(void)
 {
-    // 设置应用程序中断向量表到 App 区起始地址。
+    // Boot 暂未启用时中断向量表保持在 Flash 0 地址。
     SCB->VTOR = APP_START_ADDRESS;
-    // 从 Boot 跳转进入时需要重新打开全局中断。
+    // 兼容后续从 Boot 跳转进入 App 的场景，初始化前重新打开全局中断。
     __enable_irq();
+
     // 初始化 HAL 和系统基础时钟。
     py32_driver_init();
-    // 启动独立看门狗，后续主循环正常返回时喂狗，任务卡死时触发复位。
+    // 启动独立看门狗，任务调度卡死时由硬件复位。
     watchdog_driver_init();
-    // 初始化 USB_IN、充电检测和 PA2 主控使能相关引脚。
+
+    // 初始化 USB_IN、PWR_FULL 和 SW_IO。
     status_io_driver_init();
-    // 初始化 4 路电源控制引脚，上电默认低电平不使能，后续由 IIC 控制。
-    power_driver_init();
-    // 初始化红绿双色指示灯输出，上电默认低电平熄灭，后续由 IIC 控制。
-    rg_led_driver_init();
-    // 初始化 A/B/C 按键输入引脚。
-    key_driver_init();
-    // 初始化 KEY_SW 驱动。
+    // 初始化 RFID/触摸/SD 卡事件输入和 EXT_I2C_INT 通知输出。
+    event_io_driver_init();
+    // 初始化 PA1 振动电机输出，上电默认关闭。
+    vibration_driver_init();
+    // 初始化 PA0 两颗串联 WS2812B，上电默认熄灭。
+    rgb_led_driver_init();
+    // 初始化 PWR_KEY 电源按键状态机。
     key_sw_driver_init();
-    // 初始化光敏和电池采样 ADC 外设。
-    status_detect_driver_init();
+    // 初始化 PA6 电池 ADC。
+    battery_driver_init();
+
     // 初始化设备寄存器表默认值。
     register_table_init();
-    // 初始化 I2C 从机通信驱动。
+    // 初始化 PB3/PB4 I2C 从机通信。
     i2c_driver_init();
     // 注册 I2C 指令处理器。
     command_manager_init();
+
     // 初始化任务调度器，并绑定毫秒时间基准。
     task_manager_init(app_timestamp_ms_getter);
-    // 注册按键扫描任务，以 1ms 周期刷新按键状态和内部事件。
-    task_manager_add(app_key_register_update_task, 1, true, true);
-    // 注册光敏分散采样任务，以 1ms 周期覆盖市电纹波相位。
-    task_manager_add(status_detect_driver_light_sample_task, 1, true, true);
-    // 注册输入采样任务，以 10ms 周期刷新 USB/充电/ADC 状态寄存器。
-    task_manager_add(app_input_register_update_task, 10, true, false);
-    // 注册输出执行任务，周期同步输出控制位到硬件。
-    task_manager_add(app_output_register_apply_task, 10, true, false);
-    // 注册 Boot 进入检查任务，收到 0x99 后尽快切入 Boot。
+    // 1ms 扫描电源按键，及时维护 SW_IO 和事件通知。
+    task_manager_add(app_fast_input_task, 1, true, true);
+    // 10ms 采集状态、刷新寄存器并同步输出。
+    task_manager_add(app_status_and_output_task, 10, true, false);
+#if EXTERN_MCU_BOOT_ENABLED
+    // Boot 功能恢复后再注册进入检查任务。
     task_manager_add(command_manager_boot_task, 1, true, false);
-
-    // // 初始化完成后关闭 SYSCFG 时钟，降低空闲功耗。
-    // __HAL_RCC_SYSCFG_CLK_DISABLE();
+#endif
 
     while (1) {
         // 执行一轮任务调度。
@@ -121,92 +148,86 @@ static uint64_t app_timestamp_ms_getter(void)
 }
 
 /**
- * 扫描按键状态并刷新对外状态位
+ * 扫描电源按键并处理需要快速响应的事件和供电保持输出
  */
-static void app_key_register_update_task(void)
+static void app_fast_input_task(void)
 {
-    // 扫描 A/B/C 按键原始电平并更新消抖状态与事件缓存。
-    key_driver_scan_task();
-    // 扫描 KEY_SW 状态并执行消抖、短按复位、300ms 开机和 1.5 秒关机逻辑。
-    key_sw_driver_task();
-
     uint32_t now = HAL_GetTick();
-    uint8_t key_sw_event = key_sw_driver_get_key_event();
-    uint8_t key_flag = key_driver_get_key_flag();
+    uint8_t key_event;
     uint8_t esp32_enable;
 
-    if (key_sw_event != KEY_SW_EVENT_NONE) {
-        if (key_sw_event == KEY_SW_EVENT_RESET) {
-            register_table_latch_power_reset();
-        } else if (key_sw_event == KEY_SW_EVENT_POWER_ON) {
-            app_power_notice_led_mode = RG_LED_MODE_GREEN;
+    // 执行消抖、短按复位、300ms 开机和 1.5 秒关机逻辑。
+    key_sw_driver_task();
+    key_event = key_sw_driver_get_key_event();
+
+    if (key_event != KEY_SW_EVENT_NONE) {
+        // 任意电源按键事件都通知主控重新读取寄存器。
+        event_io_driver_latch(EVENT_IO_POWER_KEY_FLAG);
+
+        if (key_event == KEY_SW_EVENT_POWER_ON) {
+            app_power_notice_led_mode = APP_LED_MODE_GREEN;
             app_power_notice_start_tick = now;
-        } else if (key_sw_event == KEY_SW_EVENT_POWER_OFF) {
-            app_power_notice_led_mode = RG_LED_MODE_RED;
+            event_io_driver_latch(EVENT_IO_POWER_STATE_FLAG);
+        } else if (key_event == KEY_SW_EVENT_POWER_OFF) {
+            app_power_notice_led_mode = APP_LED_MODE_RED;
             app_power_notice_start_tick = now;
+            event_io_driver_latch(EVENT_IO_POWER_STATE_FLAG);
         }
 
         key_sw_driver_clear_key_event();
     }
 
-    if (key_sw_driver_get_key_state()) {
-        key_flag |= KEY_SW_FLAG;
-    }
-
     esp32_enable = key_sw_driver_get_esp32_enable_state();
-    register_table_update_power_status(key_sw_driver_get_power_on_confirmed_state());
-    if (app_power_notice_led_mode == RG_LED_MODE_RED) {
+    // 关机红灯提示完成前继续保持主控供电，避免提示过程被立即断电。
+    if (app_power_notice_led_mode == APP_LED_MODE_RED) {
         esp32_enable = 1;
     }
-
-    // 根据 KEY_SW 独立驱动维护后的锁存状态更新 PA2 主控使能输出。
     status_io_driver_set_esp32_enable(esp32_enable);
-
-    register_table_update_key_status(key_flag);
 }
 
 /**
- * 采集非按键输入硬件状态并刷新寄存器
+ * 采集状态输入、刷新寄存器并执行振动和 RGB 输出
  */
-static void app_input_register_update_task(void)
+static void app_status_and_output_task(void)
 {
+    uint32_t now = HAL_GetTick();
     uint8_t usb_in_status = status_io_driver_get_usb_in_status();
     uint8_t charging_status = status_io_driver_get_charging_status(usb_in_status);
-    uint16_t light_value = status_detect_driver_get_light_value();
+    uint16_t battery_raw = 0;
     uint8_t battery_percent = 0;
-    uint8_t esp32_enable;
+    uint8_t test_mode_request;
 
-    status_detect_driver_get_battery_level(charging_status, NULL, &battery_percent);
+    battery_driver_get_level(charging_status, &battery_raw, &battery_percent);
 
-    register_table_update_charge_status(usb_in_status, charging_status);
-    register_table_update_sensor_status(light_value, battery_percent);
-
-    esp32_enable = key_sw_driver_get_esp32_enable_state();
-    if ((battery_percent == 0U) && (!charging_status) && esp32_enable) {
-        app_power_notice_led_mode = RG_LED_MODE_OFF;
-        key_sw_driver_force_power_off();
-        status_io_driver_set_esp32_enable(0);
-        register_table_update_power_status(0);
-        key_sw_driver_clear_key_event();
+    // 启动后的首个采样只建立基准，后续状态变化才通知主控。
+    if (app_status_initialized) {
+        if (usb_in_status != app_latest_usb_in_status) {
+            event_io_driver_latch(EVENT_IO_USB_FLAG);
+        }
+        if (charging_status != app_latest_charging_status) {
+            event_io_driver_latch(EVENT_IO_CHARGING_FLAG);
+        }
+    } else {
+        app_status_initialized = 1;
     }
 
     app_latest_usb_in_status = usb_in_status;
     app_latest_charging_status = charging_status;
     app_latest_battery_percent = battery_percent;
-}
 
-/**
- * 应用输出状态：
- * 电机输出使用主控写入的寄存器控制位，LED 输出由本地状态机接管。
- */
-static void app_output_register_apply_task(void)
-{
-    uint8_t power_mask = register_table_get_power_mask();
-    uint32_t now = HAL_GetTick();
-    uint32_t led_elapsed_ms;
-    uint8_t led_mode;
-    uint8_t test_mode_request;
-    app_led_state_t target_led_state;
+    // 非充电状态电量降到 0% 时强制关闭主控供电并通知主控状态变化。
+    if ((battery_percent == 0U) && (!charging_status) && key_sw_driver_get_esp32_enable_state()) {
+        app_power_notice_led_mode = APP_LED_MODE_OFF;
+        key_sw_driver_force_power_off();
+        status_io_driver_set_esp32_enable(0);
+        key_sw_driver_clear_key_event();
+        event_io_driver_latch(EVENT_IO_POWER_STATE_FLAG);
+    }
+
+    app_update_input_register(usb_in_status, charging_status, battery_raw, battery_percent);
+
+    // 振动电机直接同步主控写入的输出控制位。
+    vibration_driver_set(register_table_get_vibration_state());
 
     test_mode_request = register_table_take_test_mode_request();
     if (test_mode_request == 1U) {
@@ -215,34 +236,83 @@ static void app_output_register_apply_task(void)
     } else if (test_mode_request == 2U) {
         app_led_factory_test_active = 0;
         key_sw_driver_force_power_off();
+        status_io_driver_set_esp32_enable(0);
+        event_io_driver_latch(EVENT_IO_POWER_STATE_FLAG);
     }
 
-    power_driver_write_mask(power_mask);
+    app_update_led_output(now);
+}
 
+/**
+ * 根据当前硬件状态刷新实时输入寄存器
+ */
+static void app_update_input_register(uint8_t usb_in_status, uint8_t charging_status, uint16_t battery_raw, uint8_t battery_percent)
+{
+    uint8_t input_status = 0;
+
+    if (usb_in_status) {
+        input_status |= REGISTER_INPUT_USB_FLAG;
+    }
+    if (charging_status) {
+        input_status |= REGISTER_INPUT_CHARGING_FLAG;
+    }
+    if (key_sw_driver_get_key_state()) {
+        input_status |= REGISTER_INPUT_POWER_KEY_FLAG;
+    }
+    if (event_io_driver_get_rfid_level()) {
+        input_status |= REGISTER_INPUT_RFID_FLAG;
+    }
+    if (event_io_driver_get_touch_level()) {
+        input_status |= REGISTER_INPUT_TOUCH_FLAG;
+    }
+    if (event_io_driver_get_sd_cd_level()) {
+        input_status |= REGISTER_INPUT_SD_CD_FLAG;
+    }
+    if (key_sw_driver_get_power_on_confirmed_state()) {
+        input_status |= REGISTER_INPUT_POWER_ON_FLAG;
+    }
+
+    register_table_update_input_status(input_status);
+    register_table_update_battery_status(battery_raw, battery_percent);
+}
+
+/**
+ * 更新 RGB 状态灯输出
+ * @param now 当前系统 Tick
+ */
+static void app_update_led_output(uint32_t now)
+{
+    uint32_t led_elapsed_ms;
+    app_led_mode_t led_mode;
+    app_led_state_t target_led_state;
+
+    // 工厂测试期间两颗灯同步显示黄色，超时后恢复正常状态机。
     if (app_led_factory_test_active) {
         if ((uint32_t)(now - app_led_factory_test_start_tick) < EXTERN_MCU_LED_FACTORY_TEST_HOLD_MS) {
-            led_mode = RG_LED_MODE_YELLOW;
-            rg_led_driver_set(led_mode);
+            app_led_mode_apply(APP_LED_MODE_YELLOW);
             return;
         }
-
         app_led_factory_test_active = 0;
     }
 
-    if (app_power_notice_led_mode != RG_LED_MODE_OFF) {
+    // 开关机提示优先于电量和充电状态显示。
+    if (app_power_notice_led_mode != APP_LED_MODE_OFF) {
         led_elapsed_ms = now - app_power_notice_start_tick;
         if ((led_elapsed_ms < EXTERN_MCU_LED_POWER_NOTICE_MS) ||
-            ((app_power_notice_led_mode == RG_LED_MODE_GREEN) && (led_elapsed_ms < (EXTERN_MCU_LED_POWER_NOTICE_MS * 2U)))) {
-            led_mode = (led_elapsed_ms < EXTERN_MCU_LED_POWER_NOTICE_MS) ? app_power_notice_led_mode : RG_LED_MODE_OFF;
-            rg_led_driver_set(led_mode);
+            ((app_power_notice_led_mode == APP_LED_MODE_GREEN) &&
+             (led_elapsed_ms < (EXTERN_MCU_LED_POWER_NOTICE_MS * 2U)))) {
+            led_mode = (led_elapsed_ms < EXTERN_MCU_LED_POWER_NOTICE_MS) ? app_power_notice_led_mode : APP_LED_MODE_OFF;
+            app_led_mode_apply(led_mode);
             return;
         }
 
-        app_power_notice_led_mode = RG_LED_MODE_OFF;
+        app_power_notice_led_mode = APP_LED_MODE_OFF;
+        if (!key_sw_driver_get_esp32_enable_state()) {
+            status_io_driver_set_esp32_enable(0);
+        }
     }
 
     target_led_state = app_led_state_resolve();
-
     if (target_led_state != app_current_led_state) {
         app_current_led_state = target_led_state;
         app_led_state_enter_tick = now;
@@ -252,13 +322,16 @@ static void app_output_register_apply_task(void)
     led_mode = app_led_mode_get_from_state(app_current_led_state, now);
 
     if (app_current_led_state == APP_LED_STATE_OFF_CHARGING) {
-        rg_led_driver_set_red_breath(app_led_breath_duty_get(led_elapsed_ms));
+        app_led_red_breath_apply(app_led_breath_duty_get(led_elapsed_ms));
     } else {
-        rg_led_driver_set(led_mode);
+        app_led_mode_apply(led_mode);
     }
-
 }
 
+/**
+ * 根据供电、充电和电量状态选择 RGB 显示状态
+ * @return 当前应进入的 APP_LED_STATE_* 状态
+ */
 static app_led_state_t app_led_state_resolve(void)
 {
     uint8_t esp32_enable = key_sw_driver_get_esp32_enable_state();
@@ -276,11 +349,7 @@ static app_led_state_t app_led_state_resolve(void)
             return APP_LED_STATE_CHARGE_DONE;
         }
 
-        if (esp32_enable) {
-            return APP_LED_STATE_ON_CHARGING;
-        }
-
-        return APP_LED_STATE_OFF_CHARGING;
+        return esp32_enable ? APP_LED_STATE_ON_CHARGING : APP_LED_STATE_OFF_CHARGING;
     }
 
     if ((!esp32_enable) || (!power_on_confirmed)) {
@@ -294,32 +363,45 @@ static app_led_state_t app_led_state_resolve(void)
     return APP_LED_STATE_NORMAL;
 }
 
-static uint8_t app_led_mode_get_normal(uint8_t battery_percent)
+/**
+ * 获取普通开机状态下的电量颜色
+ * @param battery_percent 当前电量百分比
+ * @return APP_LED_MODE_* 颜色
+ */
+static app_led_mode_t app_led_mode_get_normal(uint8_t battery_percent)
 {
     if (battery_percent >= EXTERN_MCU_LED_BATTERY_GREEN_PERCENT) {
-        return RG_LED_MODE_GREEN;
+        return APP_LED_MODE_GREEN;
     }
 
-    return RG_LED_MODE_YELLOW;
+    return APP_LED_MODE_YELLOW;
 }
 
-static uint8_t app_led_mode_get_on_charging(uint8_t battery_percent)
+/**
+ * 获取开机充电状态下的电量颜色
+ * @param battery_percent 当前电量百分比
+ * @return APP_LED_MODE_* 颜色
+ */
+static app_led_mode_t app_led_mode_get_on_charging(uint8_t battery_percent)
 {
-    /*
-     * 开机充电的低电阈值按需求独立为 20%：
-     * >=50% 绿灯，20%~49% 黄灯，0%~19% 红灯。
-     */
+    // >=50% 绿灯，20%~49% 黄灯，0%~19% 红灯。
     if (battery_percent >= EXTERN_MCU_LED_BATTERY_GREEN_PERCENT) {
-        return RG_LED_MODE_GREEN;
+        return APP_LED_MODE_GREEN;
     }
 
     if (battery_percent >= EXTERN_MCU_LED_ON_CHARGE_RED_PERCENT) {
-        return RG_LED_MODE_YELLOW;
+        return APP_LED_MODE_YELLOW;
     }
 
-    return RG_LED_MODE_RED;
+    return APP_LED_MODE_RED;
 }
 
+/**
+ * 计算关机充电红灯呼吸亮度
+ * 使用平滑步进曲线降低呼吸波形在两端的突变。
+ * @param elapsed_ms 当前状态已经持续的毫秒数
+ * @return 0~APP_LED_BREATH_DUTY_MAX 呼吸亮度
+ */
 static uint16_t app_led_breath_duty_get(uint32_t elapsed_ms)
 {
     uint32_t cycle_ms = EXTERN_MCU_LED_CHARGE_BREATH_CYCLE_MS;
@@ -330,26 +412,33 @@ static uint16_t app_led_breath_duty_get(uint32_t elapsed_ms)
     uint32_t duty_value;
 
     if (half_cycle_ms == 0U) {
-        return RG_LED_PWM_DUTY_MAX;
+        return APP_LED_BREATH_DUTY_MAX;
     }
 
     ramp_ms = (phase_ms < half_cycle_ms) ? phase_ms : (cycle_ms - phase_ms);
-    linear_duty = (ramp_ms * RG_LED_PWM_DUTY_MAX) / half_cycle_ms;
-    duty_value = (linear_duty * linear_duty * ((3U * RG_LED_PWM_DUTY_MAX) - (2U * linear_duty))) /
-                 (RG_LED_PWM_DUTY_MAX * RG_LED_PWM_DUTY_MAX);
+    linear_duty = (ramp_ms * APP_LED_BREATH_DUTY_MAX) / half_cycle_ms;
+    duty_value = (linear_duty * linear_duty *
+                  ((3U * APP_LED_BREATH_DUTY_MAX) - (2U * linear_duty))) /
+                 (APP_LED_BREATH_DUTY_MAX * APP_LED_BREATH_DUTY_MAX);
 
     if (duty_value <= EXTERN_MCU_LED_CHARGE_BREATH_EDGE_DEADBAND) {
         return 0U;
     }
 
-    if (duty_value >= (RG_LED_PWM_DUTY_MAX - EXTERN_MCU_LED_CHARGE_BREATH_EDGE_DEADBAND)) {
-        return RG_LED_PWM_DUTY_MAX;
+    if (duty_value >= (APP_LED_BREATH_DUTY_MAX - EXTERN_MCU_LED_CHARGE_BREATH_EDGE_DEADBAND)) {
+        return APP_LED_BREATH_DUTY_MAX;
     }
 
     return (uint16_t)duty_value;
 }
 
-static uint8_t app_led_mode_get_from_state(app_led_state_t led_state, uint32_t now)
+/**
+ * 根据 LED 状态机获取当前显示模式
+ * @param led_state 当前状态机状态
+ * @param now 当前系统 Tick
+ * @return APP_LED_MODE_* 显示模式
+ */
+static app_led_mode_t app_led_mode_get_from_state(app_led_state_t led_state, uint32_t now)
 {
     uint32_t elapsed_ms = now - app_led_state_enter_tick;
     uint32_t cycle_ms;
@@ -357,35 +446,78 @@ static uint8_t app_led_mode_get_from_state(app_led_state_t led_state, uint32_t n
 
     switch (led_state) {
     case APP_LED_STATE_OFF:
-        return RG_LED_MODE_OFF;
+        return APP_LED_MODE_OFF;
 
     case APP_LED_STATE_CHARGE_DONE:
-        return RG_LED_MODE_GREEN;
+        return APP_LED_MODE_GREEN;
 
     case APP_LED_STATE_OFF_CHARGING:
-        return RG_LED_MODE_RED_BREATH;
+        return APP_LED_MODE_RED_BREATH;
 
     case APP_LED_STATE_ON_CHARGING:
-        /*
-         * 开机充电用“当前电量颜色亮 5 秒、灭 1 秒”的呼吸式提示。
-         * 低电时也只按红灯常亮参与该周期，不再叠加 2Hz 低电闪烁。
-         */
+        // 开机充电按“当前电量颜色亮 5 秒、灭 1 秒”循环提示。
         cycle_ms = EXTERN_MCU_LED_ON_CHARGE_SHOW_MS + EXTERN_MCU_LED_ON_CHARGE_OFF_MS;
         phase_ms = elapsed_ms % cycle_ms;
         if (phase_ms >= EXTERN_MCU_LED_ON_CHARGE_SHOW_MS) {
-            return RG_LED_MODE_OFF;
+            return APP_LED_MODE_OFF;
         }
         return app_led_mode_get_on_charging(app_latest_battery_percent);
 
     case APP_LED_STATE_NORMAL_LOW:
-        /*
-         * 普通非充电低电状态单独处理为 2Hz 红灯闪烁，
-         * 和开机充电低电的 5s/1s 提示区分开。
-         */
-        return ((elapsed_ms / EXTERN_MCU_LED_LOW_BLINK_HALF_MS) & 0x01U) ? RG_LED_MODE_OFF : RG_LED_MODE_RED;
+        // 普通非充电低电状态单独处理为 2Hz 红灯闪烁。
+        return ((elapsed_ms / EXTERN_MCU_LED_LOW_BLINK_HALF_MS) & 0x01U) ? APP_LED_MODE_OFF : APP_LED_MODE_RED;
 
     case APP_LED_STATE_NORMAL:
     default:
         return app_led_mode_get_normal(app_latest_battery_percent);
     }
+}
+
+/**
+ * 将应用显示模式转换为两颗 WS2812B 的 RGB 颜色
+ * 当前产品状态提示要求两颗灯同步显示；驱动层仍保留单灯独立控制接口。
+ * @param led_mode APP_LED_MODE_* 显示模式
+ */
+static void app_led_mode_apply(app_led_mode_t led_mode)
+{
+    uint8_t red = 0;
+    uint8_t green = 0;
+
+    switch (led_mode) {
+    case APP_LED_MODE_RED:
+        red = APP_RGB_LED_NORMAL_BRIGHTNESS;
+        break;
+
+    case APP_LED_MODE_GREEN:
+        green = APP_RGB_LED_NORMAL_BRIGHTNESS;
+        break;
+
+    case APP_LED_MODE_YELLOW:
+        red = APP_RGB_LED_NORMAL_BRIGHTNESS;
+        green = APP_RGB_LED_NORMAL_BRIGHTNESS;
+        break;
+
+    case APP_LED_MODE_OFF:
+    case APP_LED_MODE_RED_BREATH:
+    default:
+        break;
+    }
+
+    rgb_led_driver_set_all_color(red, green, 0U);
+}
+
+/**
+ * 设置两颗 WS2812B 的红色呼吸亮度
+ * @param duty 0~APP_LED_BREATH_DUTY_MAX 呼吸亮度
+ */
+static void app_led_red_breath_apply(uint16_t duty)
+{
+    uint8_t red;
+
+    if (duty > APP_LED_BREATH_DUTY_MAX) {
+        duty = APP_LED_BREATH_DUTY_MAX;
+    }
+
+    red = (uint8_t)(((uint32_t)duty * APP_RGB_LED_NORMAL_BRIGHTNESS) / APP_LED_BREATH_DUTY_MAX);
+    rgb_led_driver_set_all_color(red, 0U, 0U);
 }

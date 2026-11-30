@@ -31,7 +31,12 @@ targets:
         - driver
         - utils
       libList: []
-    excludeList: []
+    excludeList:
+      - driver/key_driver.c
+      - driver/led_driver.c
+      - driver/power_driver.c
+      - driver/rg_led_driver.c
+      - driver/status_detect_driver.c
     settings:
       debugger: cortex-debug
     toolchain: AC5
@@ -58,7 +63,7 @@ targets:
             use-microLIB: true
           linker:
             output-format: elf
-        scatterFilePath: ESP32_ExternMcu.sct
+        scatterFilePath: ""
         storageLayout:
           RAM:
             - id: 1
@@ -73,13 +78,13 @@ targets:
               isChecked: true
               isStartup: true
               mem:
-                size: "0x3F80"
-                startAddr: "0x08002000"
+                size: "0x6000"
+                startAddr: "0x08000000"
               tag: IROM
-        useCustomScatterFile: true
+        useCustomScatterFile: false
     uploadConfigMap:
       JLink:
-        baseAddr: ""
+        baseAddr: "0x08000000"
         bin: ""
         cpuInfo:
           cpuName: "null"

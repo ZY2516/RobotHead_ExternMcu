@@ -5,20 +5,26 @@
 
 /**
  * 状态数字输入驱动初始化
- * 初始化 USB_IN、CHK_CHARG_SUEEECESS1 和 PA2 主控使能输出
+ * 初始化 PC1 USB_IN、PA5 PWR_FULL 和 PA3 SW_IO 主控供电保持输出。
  */
 void status_io_driver_init(void);
 
 /**
  * 获取 USB 输入状态
- * 注：PB6 与 SWD 复用，启用该检测后会占用该引脚
  * @return 0 未检测到，1 检测到
  */
 uint8_t status_io_driver_get_usb_in_status(void);
 
 /**
+ * 获取 PWR_FULL 原始电平
+ * 当前按高电平表示充满处理，首板需要结合充电芯片实测确认。
+ * @return 0 低电平，1 高电平
+ */
+uint8_t status_io_driver_get_power_full_level(void);
+
+/**
  * 获取充电中状态
- * USB 插入时，CHK_CHARG_SUEEECESS1 高电平表示充电中，低电平表示充满。
+ * USB 插入时，PWR_FULL 低电平表示充电中，高电平表示充满。
  * @param usb_in_status 0 未插入 USB，1 已插入 USB
  * @return 0 未充电中或未插入 USB，1 充电中
  */
@@ -26,8 +32,7 @@ uint8_t status_io_driver_get_charging_status(uint8_t usb_in_status);
 
 /**
  * 设置 ESP32 主控供电使能状态
- * 正式阶段直接控制 PA2 输出电平
- * 调试阶段该接口不处理
+ * PA3 SW_IO 高电平保持 ESP32 主控供电。
  * @param enable 0 不使能，1 使能
  */
 void status_io_driver_set_esp32_enable(uint8_t enable);

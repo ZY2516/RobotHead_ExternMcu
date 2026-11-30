@@ -10,14 +10,13 @@
 
 /**
  * KEY_SW 驱动初始化
- * 调试阶段将 PA4 直接配置为高电平输出
- * 正式阶段将 PA4 配置为输入，并默认保持 ESP32 主控使能
+ * PA4 配置为 PWR_KEY 输入，供电保持状态通过 PA3 SW_IO 输出。
  */
 void key_sw_driver_init(void);
 
 /**
  * KEY_SW 周期任务
- * 需要在主循环中每 1ms 调用一次，用于短按复位、300ms 开机和 1.5 秒关机判定
+ * 需要在主循环中每 1ms 调用一次，用于短按复位、300ms 开机和 1.5 秒关机判定。
  */
 void key_sw_driver_task(void);
 

@@ -1,24 +1,8 @@
 #include "py32_driver.h"
 
 /**
- * 初始化错误报码使用的指示灯引脚
- */
-static void APP_ErrorLedInit(void)
-{
-    __HAL_RCC_GPIOC_CLK_ENABLE();
-
-    GPIO_InitTypeDef GPIO_InitStruct;
-    /* 复用板上的红色指示灯管脚作为错误报码输出。 */
-    GPIO_InitStruct.Pin = GPIO_PIN_1;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
-}
-
-/**
  * 错误处理入口
- * 进入死循环持续输出错误码
+ * 进入死循环停止正常任务；看门狗已启动时由看门狗复位。
  * @param error_type 错误类型
  * @param error_code 错误编号
  */
@@ -30,30 +14,15 @@ void APP_ErrorHandler(int error_type, int error_code)
 }
 
 /**
- * 使用闪灯节奏输出一次错误信息
+ * 保留警告处理接口，当前板无独立错误指示灯，不执行闪灯报码。
  * @param error_type 错误类型
  * @param error_code 错误编号
  */
 void APP_WarnHandler(int error_type, int error_code)
 {
-    APP_ErrorLedInit();
-
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_1, GPIO_PIN_SET);
-    HAL_Delay(600);
-    for (int i = 0; i < error_type; i++) {
-        HAL_Delay(200);
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_1);
-        HAL_Delay(200);
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_1);
-    }
-    HAL_Delay(600);
-    for (int i = 0; i < error_code; i++) {
-        HAL_Delay(200);
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_1);
-        HAL_Delay(200);
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_1);
-    }
-    HAL_Delay(600);
+    // PC1 已改为 USB_IN 输入，禁止再将其配置为旧板错误指示灯输出。
+    (void)error_type;
+    (void)error_code;
 }
 
 /**

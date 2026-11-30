@@ -1,47 +1,50 @@
 #include "status_io_driver.h"
-#include "Constant.h"
 
-#define CHARGING_STATUS_SET_DEBOUNCE_MS   50U
-#define CHARGING_STATUS_CLEAR_DEBOUNCE_MS 1000U
+#define POWER_FULL_SET_DEBOUNCE_MS   1000U
+#define POWER_FULL_CLEAR_DEBOUNCE_MS 50U
 
-static uint8_t charging_status_initialized = 0;
-static uint8_t charging_status_raw_state = 0;
-static uint8_t charging_status_stable_state = 0;
-static uint32_t charging_status_last_raw_change_tick = 0;
+static uint8_t power_full_initialized = 0;
+static uint8_t power_full_raw_state = 0;
+static uint8_t power_full_stable_state = 0;
+static uint32_t power_full_last_raw_change_tick = 0;
 
-static uint8_t status_io_driver_read_charging_raw_state(void)
+/**
+ * 读取 PWR_FULL 原始电平
+ * @return 0 低电平，1 高电平
+ */
+static uint8_t status_io_driver_read_power_full_raw_state(void)
 {
     return HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_5) == GPIO_PIN_SET;
 }
 
 /**
  * 状态数字输入驱动初始化
- * 初始化 USB_IN、CHK_CHARG_SUEEECESS1 和 PA2 主控使能输出
- * 正式阶段上电后立即将 PA2 拉高，保持 ESP32 主控供电
+ * 初始化 PC1 USB_IN、PA5 PWR_FULL 和 PA3 SW_IO 主控供电保持输出。
  */
 void status_io_driver_init(void)
 {
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-
     GPIO_InitTypeDef GPIO_InitStruct;
+
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+
     GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
 
+    // PC0 已悬空，不再作为 USB_IN 使用，也不修改其复位功能配置。
+    GPIO_InitStruct.Pin = GPIO_PIN_1;
+    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
     GPIO_InitStruct.Pin = GPIO_PIN_5;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-#if !EXTERN_MCU_DEBUG_STAGE
-    GPIO_InitStruct.Pin = GPIO_PIN_6;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
-
-    GPIO_InitStruct.Pin = GPIO_PIN_2;
+    // 先写目标电平再切换为输出，避免 SW_IO 上电时出现低脉冲。
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, status_io_driver_get_usb_in_status() ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    GPIO_InitStruct.Pin = GPIO_PIN_3;
     GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, status_io_driver_get_usb_in_status() ? GPIO_PIN_RESET : GPIO_PIN_SET);
-#endif
 }
 
 /**
@@ -50,16 +53,21 @@ void status_io_driver_init(void)
  */
 uint8_t status_io_driver_get_usb_in_status(void)
 {
-#if !EXTERN_MCU_DEBUG_STAGE
-    return HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_6) == GPIO_PIN_SET;
-#else
-    return 0;
-#endif
+    return HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_1) == GPIO_PIN_SET;
+}
+
+/**
+ * 获取 PWR_FULL 原始电平
+ * @return 0 低电平，1 高电平
+ */
+uint8_t status_io_driver_get_power_full_level(void)
+{
+    return status_io_driver_read_power_full_raw_state();
 }
 
 /**
  * 获取充电中状态
- * USB 插入时，CHK_CHARG_SUEEECESS1 高电平表示充电中，低电平表示充满。
+ * USB 插入时，PWR_FULL 低电平表示充电中，高电平表示充满。
  * @param usb_in_status 0 未插入 USB，1 已插入 USB
  * @return 0 未充电中或未插入 USB，1 充电中
  */
@@ -70,46 +78,43 @@ uint8_t status_io_driver_get_charging_status(uint8_t usb_in_status)
     uint32_t debounce_ms;
 
     if (!usb_in_status) {
-        charging_status_initialized = 0;
-        charging_status_raw_state = 0;
-        charging_status_stable_state = 0;
-        charging_status_last_raw_change_tick = now;
+        power_full_initialized = 0;
+        power_full_raw_state = 0;
+        power_full_stable_state = 0;
+        power_full_last_raw_change_tick = now;
         return 0;
     }
 
-    current_raw_state = status_io_driver_read_charging_raw_state();
+    current_raw_state = status_io_driver_read_power_full_raw_state();
 
-    if (!charging_status_initialized) {
-        charging_status_initialized = 1;
-        charging_status_raw_state = current_raw_state;
-        charging_status_stable_state = current_raw_state;
-        charging_status_last_raw_change_tick = now;
-        return charging_status_stable_state;
+    if (!power_full_initialized) {
+        power_full_initialized = 1;
+        power_full_raw_state = current_raw_state;
+        power_full_stable_state = current_raw_state;
+        power_full_last_raw_change_tick = now;
+        return !power_full_stable_state;
     }
 
-    if (current_raw_state != charging_status_raw_state) {
-        charging_status_raw_state = current_raw_state;
-        charging_status_last_raw_change_tick = now;
+    if (current_raw_state != power_full_raw_state) {
+        power_full_raw_state = current_raw_state;
+        power_full_last_raw_change_tick = now;
     }
 
-    debounce_ms = current_raw_state ? CHARGING_STATUS_SET_DEBOUNCE_MS : CHARGING_STATUS_CLEAR_DEBOUNCE_MS;
-    if ((current_raw_state != charging_status_stable_state) && ((uint32_t)(now - charging_status_last_raw_change_tick) >= debounce_ms)) {
-        charging_status_stable_state = current_raw_state;
+    debounce_ms = current_raw_state ? POWER_FULL_SET_DEBOUNCE_MS : POWER_FULL_CLEAR_DEBOUNCE_MS;
+    if ((current_raw_state != power_full_stable_state) && ((uint32_t)(now - power_full_last_raw_change_tick) >= debounce_ms)) {
+        power_full_stable_state = current_raw_state;
     }
 
-    return charging_status_stable_state;
+    // PWR_FULL 高表示充满；USB 已接入且未充满时视为充电中。
+    return !power_full_stable_state;
 }
 
 /**
  * 设置 ESP32 主控供电使能状态
- * 正式阶段直接输出 PA2 电平
+ * PA3 SW_IO 高电平保持 ESP32 主控供电。
  * @param enable 0 不使能，1 使能
  */
 void status_io_driver_set_esp32_enable(uint8_t enable)
 {
-#if !EXTERN_MCU_DEBUG_STAGE
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
-#else
-    (void)enable;
-#endif
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }

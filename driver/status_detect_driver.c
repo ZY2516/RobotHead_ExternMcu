@@ -90,8 +90,7 @@ static void status_detect_driver_light_filter_push(uint16_t frame_value)
         }
     }
 
-    light_filtered_value = (uint16_t)((light_value_total + (STATUS_LIGHT_AVG_WINDOW_COUNT / 2U)) /
-                                     STATUS_LIGHT_AVG_WINDOW_COUNT);
+    light_filtered_value = (uint16_t)((light_value_total + (STATUS_LIGHT_AVG_WINDOW_COUNT / 2U)) / STATUS_LIGHT_AVG_WINDOW_COUNT);
 }
 
 /**
@@ -152,8 +151,7 @@ static uint8_t status_detect_driver_get_battery_percent_from_raw(uint16_t raw_va
         return 100;
     }
 
-    percent = ((uint32_t)(raw_value - EXTERN_MCU_BATTERY_RAW_EMPTY) * 100U) /
-              (EXTERN_MCU_BATTERY_RAW_FULL - EXTERN_MCU_BATTERY_RAW_EMPTY);
+    percent = ((uint32_t)(raw_value - EXTERN_MCU_BATTERY_RAW_EMPTY) * 100U) / (EXTERN_MCU_BATTERY_RAW_FULL - EXTERN_MCU_BATTERY_RAW_EMPTY);
 
     if (percent > 100U) {
         percent = 100U;
@@ -206,9 +204,7 @@ void status_detect_driver_init(void)
     light_filtered_value = 0;
     status_detect_driver_light_frame_reset();
 
-    status_detect_driver_light_filter_push(status_detect_driver_read_adc(STATUS_ADC_CHANNEL_LIGHT,
-                                                                         STATUS_ADC_LIGHT_STARTUP_SAMPLE_COUNT,
-                                                                         1));
+    status_detect_driver_light_filter_push(status_detect_driver_read_adc(STATUS_ADC_CHANNEL_LIGHT, STATUS_ADC_LIGHT_STARTUP_SAMPLE_COUNT, 1));
 }
 
 /**
@@ -308,12 +304,8 @@ void status_detect_driver_get_battery_level(uint8_t charging_status, uint16_t *b
             battery_startup_avg_done = 1;
         }
     } else {
-        battery_filtered_raw_scaled = battery_filtered_raw_scaled -
-                                      (battery_filtered_raw_scaled >> EXTERN_MCU_BATTERY_FILTER_SHIFT) +
-                                      raw_value;
-        filtered_raw_value = (uint16_t)((battery_filtered_raw_scaled +
-                                         (1UL << (EXTERN_MCU_BATTERY_FILTER_SHIFT - 1U))) >>
-                                        EXTERN_MCU_BATTERY_FILTER_SHIFT);
+        battery_filtered_raw_scaled = battery_filtered_raw_scaled - (battery_filtered_raw_scaled >> EXTERN_MCU_BATTERY_FILTER_SHIFT) + raw_value;
+        filtered_raw_value = (uint16_t)((battery_filtered_raw_scaled + (1UL << (EXTERN_MCU_BATTERY_FILTER_SHIFT - 1U))) >> EXTERN_MCU_BATTERY_FILTER_SHIFT);
         target_percent = status_detect_driver_get_battery_percent_from_raw(filtered_raw_value);
 
         if (target_percent > battery_stable_percent) {
