@@ -19,13 +19,14 @@ static uint8_t status_io_driver_read_power_full_raw_state(void)
 
 /**
  * 状态数字输入驱动初始化
- * 初始化 PC1 USB_IN、PA5 PWR_FULL 和 PA3 SW_IO 主控供电保持输出。
+ * 初始化 PC1 USB_IN、PA5 PWR_FULL、PA3 SW_IO 和 PB7 LCD_BL 输出。
  */
 void status_io_driver_init(void)
 {
     GPIO_InitTypeDef GPIO_InitStruct;
 
     __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_GPIOC_CLK_ENABLE();
 
     GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
@@ -45,6 +46,11 @@ void status_io_driver_init(void)
     GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+    // 背光上电默认关闭，先写低电平再切换为输出，避免未确认开机时闪屏。
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);
+    GPIO_InitStruct.Pin = GPIO_PIN_7;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 }
 
 /**
@@ -117,4 +123,14 @@ uint8_t status_io_driver_get_charging_status(uint8_t usb_in_status)
 void status_io_driver_set_esp32_enable(uint8_t enable)
 {
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+/**
+ * 设置屏幕背光开关
+ * PB7 LCD_BL 高电平开启背光，低电平关闭，不使用 PWM 调光。
+ * @param enable 0 关闭，1 开启
+ */
+void status_io_driver_set_backlight(uint8_t enable)
+{
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }

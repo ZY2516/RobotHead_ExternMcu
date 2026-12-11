@@ -429,7 +429,7 @@
                   <RVCTZI>0</RVCTZI>
                   <RVCTOtherData>0</RVCTOtherData>
                   <ModuleSelection>0</ModuleSelection>
-                  <IncludeInBuild>0</IncludeInBuild>
+                  <IncludeInBuild>1</IncludeInBuild>
                   <AlwaysBuild>0</AlwaysBuild>
                   <GenerateAssemblyFile>0</GenerateAssemblyFile>
                   <AssembleAssemblyFile>0</AssembleAssemblyFile>
@@ -717,6 +717,11 @@
               <FileName>status_io_driver.c</FileName>
               <FileType>1</FileType>
               <FilePath>driver\status_io_driver.c</FilePath>
+            </File>
+            <File>
+              <FileName>swd_recovery_driver.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>driver\swd_recovery_driver.c</FilePath>
             </File>
             <File>
               <FileName>vibration_driver.c</FileName>

@@ -1,8 +1,10 @@
 #include "command_manager.h"
 #include "i2c_driver.h"
 #include "register_table.h"
-#include "rgb_led_driver.h"
 #include "Constant.h"
+#if EXTERN_MCU_RGB_LED_ENABLED
+#include "rgb_led_driver.h"
+#endif
 #include <string.h>
 
 #define i2c_handler_register(cmd) register_i2c_data_handler(cmd, _##cmd##_handler)
@@ -146,7 +148,8 @@ void _0x02_handler(uint8_t *param, uint8_t param_len)
 
         reply_data[1] = start_address;
 
-        if (param_len >= (uint8_t)(request_len + 2)) {
+        // 先确认长度字段完整，再相减比较，避免 254/255 加 2 后截断溢出。
+        if (request_len <= (param_len - 2U)) {
             write_len = register_table_write(start_address, param + 2, request_len);
             reply_data[2] = write_len;
 
@@ -234,7 +237,9 @@ static void command_manager_jump_to_boot(void)
 
     boot_entry = (boot_entry_t)(uintptr_t)reset_handler;
     i2c_driver_deinit();
+#if EXTERN_MCU_RGB_LED_ENABLED
     rgb_led_driver_deinit();
+#endif
     __disable_irq();
     SCB->VTOR = BOOT_START_ADDRESS;
     __set_MSP(stack_top);

@@ -1,3 +1,7 @@
+#include "Constant.h"
+
+// 新硬件暂不使用 RGB，保留驱动代码但不参与编译。
+#if EXTERN_MCU_RGB_LED_ENABLED
 #include "rgb_led_driver.h"
 
 /* 系统主频为 24MHz，以下 NOP 数量按 WS2812B 单线时序标定。 */
@@ -162,3 +166,5 @@ uint8_t rgb_led_driver_get_color(uint8_t led_index, rgb_led_color_t *color)
     *color = rgb_led_color_cache[led_index];
     return 1;
 }
+
+#endif

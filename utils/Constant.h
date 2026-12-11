@@ -15,6 +15,28 @@
 #define EXTERN_MCU_BOOT_ENABLED 0
 
 /**
+ * RGB 功能开关
+ * 新硬件暂不使用 RGB，置 0 时停用灯效、灯驱动和工厂 RGB 测试。
+ * 保留原有代码和寄存器布局，开关机供电保持计时不受此开关影响。
+ */
+#define EXTERN_MCU_RGB_LED_ENABLED 0
+
+/**
+ * SWD 引脚业务复用开关
+ * 置 0 时保留 PB6 SWDIO 和 PA2 SWCLK，方便反复烧录和在线调试。
+ * 置 1 时 PB6 输出 EXT_I2C_INT、PA2 输出 VIB_MOT，运行后会占用 SWD。
+ * 关闭时仍采集和锁存事件，主控可通过 I2C 轮询读取；马达保持软件禁用。
+ * 开启时可在上电前按住 A 并持续 1 秒保留 SWD，或运行中长按 A 恢复 SWD，直到下次复位。
+ */
+#ifndef EXTERN_MCU_SWD_PIN_REUSE_ENABLED
+#define EXTERN_MCU_SWD_PIN_REUSE_ENABLED 1
+#endif
+// 上电恢复判定期间先保留 SWD；A 连续按下满 1 秒才锁存，提前松开则启用业务输出。
+#define EXTERN_MCU_SWD_STARTUP_HOLD_MS 1000U
+// 运行中 A 键消抖确认后持续按住的 SWD 恢复时间，不改变普通按键长按事件阈值。
+#define EXTERN_MCU_SWD_RECOVERY_HOLD_MS 2000U
+
+/**
  * 单节锂电池电量估算参数
  * 满充电压 4.2V，空电端暂按 3.0V；区间内沿用线性百分比估算。
  * R45/R58 均为 10kΩ，ADC_BAT 为电池电压的 1/2，12 位 ADC 参考电压按 VCCA 3.3V 计算。
@@ -57,6 +79,6 @@
 /* 非充电开关机确认提示灯持续时间。 */
 #define EXTERN_MCU_LED_POWER_NOTICE_MS      500U
 
-static const uint8_t version[3] = {1, 2, 0};
+static const uint8_t version[3] = {1, 0, 0};
 
 #endif

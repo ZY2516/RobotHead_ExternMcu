@@ -5,7 +5,8 @@
 
 /**
  * 状态数字输入驱动初始化
- * 初始化 PC1 USB_IN、PA5 PWR_FULL 和 PA3 SW_IO 主控供电保持输出。
+ * 初始化 PC1 USB_IN、PA5 PWR_FULL、PA3 SW_IO 和 PB7 LCD_BL 输出。
+ * 背光上电默认关闭，由开关机状态控制。
  */
 void status_io_driver_init(void);
 
@@ -36,5 +37,12 @@ uint8_t status_io_driver_get_charging_status(uint8_t usb_in_status);
  * @param enable 0 不使能，1 使能
  */
 void status_io_driver_set_esp32_enable(uint8_t enable);
+
+/**
+ * 设置屏幕背光开关
+ * PB7 LCD_BL 高电平开启背光，低电平关闭，不使用 PWM 调光。
+ * @param enable 0 关闭，1 开启
+ */
+void status_io_driver_set_backlight(uint8_t enable);
 
 #endif

@@ -7,13 +7,15 @@
 #define REGISTER_EVENT_STATUS_OFFSET   3U
 #define REGISTER_OUTPUT_CONTROL_OFFSET 4U
 #define REGISTER_TEST_MODE_OFFSET      8U
+#define REGISTER_KEY_STATUS_OFFSET     9U
+#define REGISTER_KEY_EVENT_OFFSET      10U
 
 static ext_mcu_register_image_t device_register_image;
 static volatile uint8_t test_mode_request = 0;
 
 /* 编译期确认结构体布局和对外寄存器长度一致。 */
 typedef char ext_mcu_register_size_check[
-    (sizeof(ext_mcu_register_image_t) == DEVICE_REGISTER_COUNT) ? 1 : -1];
+    (sizeof(ext_mcu_snapshot_t) == DEVICE_REGISTER_COUNT) ? 1 : -1];
 
 static uint32_t register_table_lock(void);
 static void register_table_unlock(uint32_t primask);
@@ -81,6 +83,11 @@ uint8_t register_table_read(uint8_t start_address, uint8_t *data, uint8_t len)
 
     memcpy(data, &device_register_image.bytes[start_address], read_len);
 
+    // 通知和按键明细分开消费，允许主控先读 0x03，再读 0x0A。
+    if ((start_address <= REGISTER_KEY_EVENT_OFFSET) && (((uint16_t)start_address + read_len) > REGISTER_KEY_EVENT_OFFSET)) {
+        device_register_image.bytes[REGISTER_KEY_EVENT_OFFSET] = 0;
+    }
+
     // 若读取临界区结束前没有新事件，事件快照恢复为 0。
     device_register_image.bytes[REGISTER_EVENT_STATUS_OFFSET] = event_io_driver_get_flags();
     register_table_unlock(primask);
@@ -133,6 +140,48 @@ void register_table_update_input_status(uint8_t input_status)
 }
 
 /**
+ * 刷新功能按键稳定状态
+ */
+void register_table_update_key_status(uint8_t key_status)
+{
+    uint32_t primask = register_table_lock();
+
+    device_register_image.bytes[REGISTER_KEY_STATUS_OFFSET] = key_status & (REGISTER_KEY_A_FLAG | REGISTER_KEY_B_FLAG | REGISTER_KEY_AI_FLAG);
+
+    register_table_unlock(primask);
+}
+
+/**
+ * 锁存功能按键事件并通知主控，未读事件不被后来的事件覆盖
+ */
+uint8_t register_table_latch_key_event(uint8_t key_index, uint8_t key_event)
+{
+    uint8_t event_shift;
+    uint8_t event_mask;
+    uint32_t primask;
+
+    if ((key_index >= 3U) || (key_event == 0U) || (key_event > 3U)) {
+        return 0;
+    }
+
+    event_shift = key_index * 2U;
+    event_mask = (uint8_t)(0x03U << event_shift);
+    primask = register_table_lock();
+
+    if ((device_register_image.bytes[REGISTER_KEY_EVENT_OFFSET] & event_mask) != 0U) {
+        register_table_unlock(primask);
+        return 0;
+    }
+
+    device_register_image.bytes[REGISTER_KEY_EVENT_OFFSET] |= (uint8_t)(key_event << event_shift);
+    event_io_driver_latch(EVENT_IO_FUNCTION_KEY_FLAG);
+    device_register_image.bytes[REGISTER_EVENT_STATUS_OFFSET] = event_io_driver_get_flags();
+
+    register_table_unlock(primask);
+    return 1;
+}
+
+/**
  * 刷新电池 ADC 原始值和百分比
  */
 void register_table_update_battery_status(uint16_t battery_raw, uint8_t battery_percent)
@@ -151,6 +200,18 @@ void register_table_update_battery_status(uint16_t battery_raw, uint8_t battery_
 uint8_t register_table_get_vibration_state(void)
 {
     return (device_register_image.bytes[REGISTER_OUTPUT_CONTROL_OFFSET] & REGISTER_OUTPUT_VIBRATION_FLAG) != 0U;
+}
+
+/**
+ * 清除马达控制请求，防止关机前的请求在下次开机时重新生效
+ */
+void register_table_clear_vibration_state(void)
+{
+    uint32_t primask = register_table_lock();
+
+    device_register_image.bytes[REGISTER_OUTPUT_CONTROL_OFFSET] &= (uint8_t)~REGISTER_OUTPUT_VIBRATION_FLAG;
+
+    register_table_unlock(primask);
 }
 
 /**

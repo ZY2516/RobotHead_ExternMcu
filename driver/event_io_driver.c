@@ -1,4 +1,6 @@
 #include "event_io_driver.h"
+#include "Constant.h"
+#include "swd_recovery_driver.h"
 
 static volatile uint8_t event_io_pending_flags = 0;
 
@@ -10,7 +12,11 @@ static void event_io_driver_update_notify_output(void);
  */
 static void event_io_driver_update_notify_output(void)
 {
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, event_io_pending_flags ? EVENT_IO_NOTIFY_ACTIVE_LEVEL : EVENT_IO_NOTIFY_IDLE_LEVEL);
+#if EXTERN_MCU_SWD_PIN_REUSE_ENABLED
+    if (!swd_recovery_driver_is_active()) {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, event_io_pending_flags ? EVENT_IO_NOTIFY_ACTIVE_LEVEL : EVENT_IO_NOTIFY_IDLE_LEVEL);
+    }
+#endif
 }
 
 /**
@@ -23,14 +29,8 @@ void event_io_driver_init(void)
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_GPIOB_CLK_ENABLE();
 
-    // PB7 先写空闲电平再切换为输出，避免初始化时误通知主控。
     event_io_pending_flags = 0;
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, EVENT_IO_NOTIFY_IDLE_LEVEL);
-    GPIO_InitStruct.Pin = GPIO_PIN_7;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    event_io_driver_notify_init();
 
     // 三路事件信号都需要监测电平变化，因此统一使用双边沿 EXTI。
     GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
@@ -52,6 +52,33 @@ void event_io_driver_init(void)
     HAL_NVIC_EnableIRQ(EXTI2_3_IRQn);
     HAL_NVIC_SetPriority(EXTI4_15_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(EXTI4_15_IRQn);
+}
+
+/**
+ * 单独初始化主控通知输出，不清除已锁存事件，也不重新配置事件输入
+ */
+void event_io_driver_notify_init(void)
+{
+#if EXTERN_MCU_SWD_PIN_REUSE_ENABLED
+    GPIO_InitTypeDef GPIO_InitStruct;
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    // PB6 与 SWDIO 共用，只有显式开启业务复用时才切换为通知输出。
+    if (!swd_recovery_driver_is_active()) {
+        __HAL_RCC_GPIOB_CLK_ENABLE();
+        // 先写待处理事件对应电平再切换为输出，保留上电判定期间锁存的通知。
+        event_io_driver_update_notify_output();
+        GPIO_InitStruct.Pin = GPIO_PIN_6;
+        GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+        GPIO_InitStruct.Pull = GPIO_NOPULL;
+        GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+        HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    }
+    if (primask == 0U) {
+        __enable_irq();
+    }
+#endif
 }
 
 /**

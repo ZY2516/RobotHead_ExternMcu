@@ -32,7 +32,6 @@ targets:
         - utils
       libList: []
     excludeList:
-      - driver/key_driver.c
       - driver/led_driver.c
       - driver/power_driver.c
       - driver/rg_led_driver.c
